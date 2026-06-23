@@ -12,7 +12,7 @@ class MACDEMAGridStrategy(BaseStrategy):
         self.macd_fast = 12
         self.macd_slow = 26
         self.macd_signal = 9
-        self.volume_period = 9
+        self.volume_period = 20
         self.grid_levels = 10
         self.fee_rate = 0.0008
         self.grid_precision = 4
@@ -20,19 +20,29 @@ class MACDEMAGridStrategy(BaseStrategy):
 
     def _parse_ohlcv(self, klines):
         opens, highs, lows, closes, volumes = [], [], [], [], []
+        # En Bitunix OpenAPI, los ticks de klines devueltos vienen comúnmente ordenados de más nuevo (índice 0) a más viejo.
+        # Volteamos el orden para que nuestras funciones de EMA y MACD calculen correctamente de manera acumulativa (de más viejo a más nuevo).
         for k in klines:
             if isinstance(k, dict):
-                opens.append(float(k.get("o", 0)))
-                highs.append(float(k.get("h", 0)))
-                lows.append(float(k.get("l", 0)))
+                opens.append(float(k.get("o", k.get("open", 0))))
+                highs.append(float(k.get("h", k.get("high", 0))))
+                lows.append(float(k.get("l", k.get("low", 0))))
                 closes.append(float(k.get("c", k.get("close", 0))))
-                volumes.append(float(k.get("v", k.get("volume", 0))))
+                volumes.append(float(k.get("v", k.get("baseVol", k.get("volume", 0)))))
             elif isinstance(k, (list, tuple)) and len(k) >= 6:
                 opens.append(float(k[1]))
                 highs.append(float(k[2]))
                 lows.append(float(k[3]))
                 closes.append(float(k[4]))
                 volumes.append(float(k[5]))
+        
+        # Voltear listas para ordenar de más viejo a más nuevo
+        opens.reverse()
+        highs.reverse()
+        lows.reverse()
+        closes.reverse()
+        volumes.reverse()
+        
         return opens, highs, lows, closes, volumes
 
     def _calc_ema(self, series, period):
@@ -135,24 +145,24 @@ class MACDEMAGridStrategy(BaseStrategy):
         macd_line, signal_line, histogram = self._calc_macd(closes_s)
         current_price = closes[-1]
         current_vol = volumes_s.iloc[-1]
-        vol_avg_9 = volumes_s.tail(self.volume_period).mean()
 
         macd_bullish = macd_line.iloc[-1] > signal_line.iloc[-1]
-        volume_ok = current_vol > vol_avg_9
+        
+        # Filtro de volumen: Comparamos el volumen de la última vela cerrada con la media de las últimas 20 velas.
+        vol_avg_20 = volumes_s.tail(self.volume_period).mean()
+        volume_ok = current_vol > vol_avg_20
         avg_pct_var = self._calc_avg_pct_variation(highs[-200:], lows[-200:])
 
         self.logger.info(
             f"[{self.name}] "
             f"{'BULL' if macd_bullish else 'BEAR'} "
-            f"Vol={current_vol:.0f}/{vol_avg_9:.0f} "
+            f"Vol={current_vol:.0f}/Avg={vol_avg_20:.0f} (Volume_OK={volume_ok}) "
             f"Prc={current_price:.4f} "
             f"AvgVar={avg_pct_var*100:.4f}%"
         )
 
-        # Generar señal de compra (BUY) o venta (SELL) lo más rápido posible.
-        # Para generar el mayor volumen posible, operamos en cada cruce de MACD sin el filtro estricto de Volumen (volume_ok).
-        # Esto nos permite entrar y salir en cada giro del mercado de manera constante.
-        signal = "BUY" if macd_bullish else "SELL"
+        # Generar señal usando el filtro de volumen de 20 períodos solicitado por el usuario
+        signal = "BUY" if macd_bullish and volume_ok else "SELL"
         pos_side, pos_qty, pos_id = self._get_position_info()
 
         if pos_qty == 0:
