@@ -1,3 +1,4 @@
+import time
 import pandas as pd
 from strategies import BaseStrategy
 
@@ -52,9 +53,9 @@ class MACDEMAGridStrategy(BaseStrategy):
     def _cancel_all_orders(self):
         self.client.cancel_all_orders(self.symbol)
 
-    def _close_position(self, qty, side):
+    def _close_position(self, qty, side, position_id=None):
         close_side = "SELL" if side == "LONG" else "BUY"
-        res = self.client.place_order(self.symbol, qty, close_side, "CLOSE", "MARKET")
+        res = self.client.place_order(self.symbol, qty, close_side, "CLOSE", "MARKET", position_id=position_id)
         if res.get("code") == 0:
             self.logger.info(f"[{self.name}] Cerrado {side} x{qty}")
         else:
@@ -71,18 +72,19 @@ class MACDEMAGridStrategy(BaseStrategy):
             return price if price > 0 else None
         return None
 
-    def _place_grid_orders(self, side, entry_price, avg_pct_var):
+    def _place_grid_orders(self, side, entry_price, avg_pct_var, position_id=None):
         grid_step = avg_pct_var / self.grid_precision
         grid_qty = str(round(float(self.qty) / self.grid_levels, 6))
-        grid_tp_side = "SELL" if side == "BUY" else "BUY"
+        # Para cerrar se usa el side opuesto al de apertura
+        grid_tp_side = "SELL" if side == "BUY" or side == "LONG" else "BUY"
         for i in range(self.grid_levels):
-            if side == "BUY":
+            if side == "BUY" or side == "LONG":
                 tp_price = entry_price * (1 + self.fee_rate + grid_step * i)
             else:
                 tp_price = entry_price * (1 - self.fee_rate - grid_step * i)
             tp_price_str = f"{tp_price:.4f}"
             res = self.client.place_order(
-                self.symbol, grid_qty, grid_tp_side, "CLOSE", "LIMIT", price=tp_price_str
+                self.symbol, grid_qty, grid_tp_side, "CLOSE", "LIMIT", price=tp_price_str, position_id=position_id
             )
             if res.get("code") == 0:
                 self.logger.info(
@@ -92,17 +94,22 @@ class MACDEMAGridStrategy(BaseStrategy):
             else:
                 self.logger.error(f"[{self.name}] Error grid {i+1}: {res}")
 
-    def _get_position_qty(self):
+    def _get_position_info(self):
         res = self.client.get_positions(self.symbol)
         if res.get("code") != 0:
-            return None, 0
+            return None, 0, None
         data = res.get("data")
         if isinstance(data, list):
             for pos in data:
                 if isinstance(pos, dict) and pos.get("symbol") == self.symbol:
-                    qty = float(pos.get("size", pos.get("qty", 0)))
-                    return ("LONG" if qty > 0 else "SHORT" if qty < 0 else None), abs(qty)
-        return None, 0
+                    qty = float(pos.get("qty", 0))
+                    # Buscamos el lado (BUY es LONG, SELL es SHORT)
+                    side = pos.get("side", "")
+                    pos_side = "LONG" if side == "BUY" else "SHORT" if side == "SELL" else None
+                    pos_id = pos.get("positionId")
+                    if qty > 0:
+                        return pos_side, qty, pos_id
+        return None, 0, None
 
     def on_init(self):
         self.logger.info(
@@ -146,7 +153,7 @@ class MACDEMAGridStrategy(BaseStrategy):
         # Para generar el mayor volumen posible, operamos en cada cruce de MACD sin el filtro estricto de Volumen (volume_ok).
         # Esto nos permite entrar y salir en cada giro del mercado de manera constante.
         signal = "BUY" if macd_bullish else "SELL"
-        pos_side, pos_qty = self._get_position_qty()
+        pos_side, pos_qty, pos_id = self._get_position_info()
 
         if pos_qty == 0:
             self._cancel_all_orders()
@@ -154,8 +161,12 @@ class MACDEMAGridStrategy(BaseStrategy):
             entry_price = self._open_position(signal)
             if entry_price is None:
                 entry_price = current_price
+            
+            # Ahora buscamos el positionId para las órdenes de TP límite después de la apertura de mercado
+            time.sleep(1) # Esperar un segundo a que se registre la posición en el exchange
+            new_pos_side, new_pos_qty, new_pos_id = self._get_position_info()
             if avg_pct_var > 0:
-                self._place_grid_orders(signal, entry_price, avg_pct_var)
+                self._place_grid_orders(signal, entry_price, avg_pct_var, position_id=new_pos_id)
             self.last_signal = signal
 
         elif signal != self.last_signal:
@@ -163,10 +174,14 @@ class MACDEMAGridStrategy(BaseStrategy):
                 f"[{self.name}] Senal cambio: {self.last_signal} -> {signal}"
             )
             self._cancel_all_orders()
-            self._close_position(str(pos_qty), pos_side)
+            self._close_position(str(pos_qty), pos_side, position_id=pos_id)
             entry_price = self._open_position(signal)
             if entry_price is None:
                 entry_price = current_price
+            
+            # Esperar a que se actualice la posición en el exchange
+            time.sleep(1)
+            new_pos_side, new_pos_qty, new_pos_id = self._get_position_info()
             if avg_pct_var > 0:
-                self._place_grid_orders(signal, entry_price, avg_pct_var)
+                self._place_grid_orders(signal, entry_price, avg_pct_var, position_id=new_pos_id)
             self.last_signal = signal

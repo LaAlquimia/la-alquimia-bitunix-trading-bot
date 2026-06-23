@@ -164,7 +164,7 @@ class BitunixFuturesClient:
             params={"symbol": symbol} if symbol else None
         )
 
-    def place_order(self, symbol: str, qty: str, side: str, trade_side: str, order_type: str, price: Optional[str] = None) -> Dict[str, Any]:
+    def place_order(self, symbol: str, qty: str, side: str, trade_side: str, order_type: str, price: Optional[str] = None, position_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Coloca una orden de futuros perpetuos USDT.
         Endpoint: POST /api/v1/futures/trade/place_order
@@ -175,6 +175,7 @@ class BitunixFuturesClient:
         - tradeSide: "OPEN" para abrir, "CLOSE" para cerrar
         - orderType: "MARKET" o "LIMIT"
         - price: Opcional, requerido solo si orderType es LIMIT
+        - positionId: Opcional, requerido solo si tradeSide es CLOSE (Hedge mode)
         """
         data = {
             "symbol": symbol,
@@ -185,6 +186,8 @@ class BitunixFuturesClient:
         }
         if order_type.upper() == "LIMIT" and price:
             data["price"] = price
+        if trade_side.upper() == "CLOSE" and position_id:
+            data["positionId"] = str(position_id)
 
         return self._send_request(
             method="POST",
