@@ -1,5 +1,7 @@
 # Bitunix Perpetual Futures Algorithmic Trading Bot
 
+Refereal (#https://www.bitunix.com/register?vipCode=Laalquimia)
+
 🌐 **Language / Idioma**: [🇪🇸 Leer en Español (#Español)](#bot-de-trading-algorítmico-de-futuros-perpetuos---bitunix-español)
 
 An advanced, production-grade, and fully automated algorithmic trading system for trading USDT-Margined perpetual futures on the **Bitunix** exchange using Python.
